@@ -21,9 +21,11 @@ public class Hook implements IXposedHookLoadPackage {
     private static final String BAR = "com.android.systemui.statusbar.phone.PhoneStatusBarView";
     private boolean tracking, sent, registered;
     private float startY;
+    private int probes = 40;
 
     @Override
     public void handleLoadPackage(LoadPackageParam p) {
+        XposedBridge.log("GlassHook 1.1: загружен в " + p.packageName);
         if (p.packageName.equals("app.glass")) hookGlass(p.classLoader);
         if (p.packageName.equals("com.android.systemui")) hookSystemUi();
     }
@@ -62,7 +64,15 @@ public class Hook implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(ViewGroup.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!param.thisObject.getClass().getName().equals(BAR)) return;
+                MotionEvent probe = (MotionEvent) param.args[0];
+                View view = (View) param.thisObject;
+                // диагностика: какие классы получают касание у верхнего края
+                if (probes > 0 && probe.getActionMasked() == MotionEvent.ACTION_DOWN
+                        && probe.getRawY() < 40 * view.getResources().getDisplayMetrics().density) {
+                    probes--;
+                    XposedBridge.log("GlassHook касание: " + view.getClass().getName());
+                }
+                if (!view.getClass().getName().equals(BAR)) return;
                 View bar = (View) param.thisObject;
                 MotionEvent e = (MotionEvent) param.args[0];
                 int action = e.getActionMasked();
@@ -78,6 +88,7 @@ public class Hook implements IXposedHookLoadPackage {
                 float threshold = 20 * bar.getResources().getDisplayMetrics().density;
                 if (!sent && action == MotionEvent.ACTION_MOVE && e.getRawY() - startY > threshold) {
                     sent = true;
+                    XposedBridge.log("GlassHook: свайп пойман");
                     open(bar.getContext());
                 }
                 param.setResult(true);
