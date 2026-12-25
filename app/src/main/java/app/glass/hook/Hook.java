@@ -21,13 +21,18 @@ public class Hook implements IXposedHookLoadPackage {
     private static final String BAR = "com.android.systemui.statusbar.phone.PhoneStatusBarView";
     private boolean tracking, sent, registered;
     private float startY;
+    private boolean systemUiHooked;
     private int probes = 40;
 
     @Override
     public void handleLoadPackage(LoadPackageParam p) {
-        XposedBridge.log("GlassHook 1.1: загружен в " + p.packageName);
+        XposedBridge.log("GlassHook 1.2: загружен в " + p.packageName + ", процесс " + p.processName);
         if (p.packageName.equals("app.glass")) hookGlass(p.classLoader);
-        if (p.packageName.equals("com.android.systemui")) hookSystemUi();
+        // на One UI 9 в основном процессе SystemUI пакет называется "system", поэтому смотрим на процесс
+        if (p.processName.equals("com.android.systemui") && !systemUiHooked) {
+            systemUiHooked = true;
+            hookSystemUi();
+        }
     }
 
     private void hookGlass(ClassLoader cl) {
