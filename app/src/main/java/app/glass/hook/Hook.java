@@ -26,7 +26,7 @@ public class Hook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(LoadPackageParam p) {
-        XposedBridge.log("GlassHook 1.2: загружен в " + p.packageName + ", процесс " + p.processName);
+        XposedBridge.log("GlassHook 1.3: загружен в " + p.packageName + ", процесс " + p.processName);
         if (p.packageName.equals("app.glass")) hookGlass(p.classLoader);
         // на One UI 9 в основном процессе SystemUI пакет называется "system", поэтому смотрим на процесс
         if (p.processName.equals("com.android.systemui") && !systemUiHooked) {
@@ -44,6 +44,7 @@ public class Hook implements IXposedHookLoadPackage {
                 BroadcastReceiver receiver = new BroadcastReceiver() {
                     @Override
                     public void onReceive(Context c, Intent i) {
+                        XposedBridge.log("GlassHook: GlassShade получил сигнал");
                         try {
                             Object current = XposedHelpers.getStaticObjectField(shade.getClass(), "instance");
                             if (current == null || (boolean) XposedHelpers.callMethod(current, "locked")) return;
@@ -107,6 +108,7 @@ public class Hook implements IXposedHookLoadPackage {
         context.sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
+                XposedBridge.log("GlassHook: ответ GlassShade " + getResultCode());
                 if (getResultCode() == Activity.RESULT_OK) return;
                 // GlassShade не ответил: открываем обычную шторку
                 try {
