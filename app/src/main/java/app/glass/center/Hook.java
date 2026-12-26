@@ -1,6 +1,8 @@
 package app.glass.center;
 
 import android.app.KeyguardManager;
+import android.content.Context;
+import android.graphics.Rect;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -9,7 +11,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 public class Hook implements IXposedHookLoadPackage {
     private boolean hooked, tracking, dragging;
-    private float startY, lastY, speed;
+    private float startY, lastY, speed, shadeX, shadeY;
     private Center center;
 
     @Override
@@ -19,6 +21,15 @@ public class Hook implements IXposedHookLoadPackage {
         XposedHelpers.findAndHookMethod(ViewGroup.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.thisObject.getClass().getName()
+                        .equals("com.android.systemui.shade.NotificationShadeWindowView")) {
+                    try {
+                        shade((ViewGroup) param.thisObject, (MotionEvent) param.args[0]);
+                    } catch (Throwable t) {
+                        XposedBridge.log(t);
+                    }
+                    return;
+                }
                 if (!param.thisObject.getClass().getName()
                         .equals("com.android.systemui.statusbar.phone.PhoneStatusBarView")) return;
                 try {
@@ -29,7 +40,49 @@ public class Hook implements IXposedHookLoadPackage {
                 }
             }
         });
-        XposedBridge.log("GlassCenter 0.1: SystemUI подключён");
+        XposedBridge.log("GlassCenter 0.3: SystemUI подключён");
+    }
+
+    // свайп вправо из пункта управления открывает стоковые уведомления: заменяем их своими
+    private void shade(ViewGroup window, MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            shadeX = e.getRawX();
+            shadeY = e.getRawY();
+        }
+        if (e.getActionMasked() != MotionEvent.ACTION_UP) return;
+        float dx = e.getRawX() - shadeX, dy = e.getRawY() - shadeY;
+        float density = window.getResources().getDisplayMetrics().density;
+        Context context = window.getContext();
+        if (dx < 60 * density || dx < Math.abs(dy) * 1.5f
+                || context.getSystemService(KeyguardManager.class).isKeyguardLocked()) return;
+        window.postDelayed(() -> {
+            try {
+                boolean stock = visible(window);
+                XposedBridge.log("GlassCenter: свайп в шторке, стоковые уведомления видны: " + stock);
+                if (!stock) return;
+                XposedHelpers.callMethod(context.getSystemService("statusbar"), "collapsePanels");
+                if (center == null) center = new Center(context.getApplicationContext());
+                center.open();
+            } catch (Throwable t) {
+                XposedBridge.log(t);
+            }
+        }, 250);
+    }
+
+    private boolean visible(View view) {
+        if (view.getVisibility() != View.VISIBLE || view.getAlpha() < 0.5f) return false;
+        if (view.getClass().getName().endsWith(".NotificationStackScrollLayout")) {
+            Rect r = new Rect();
+            return view.getGlobalVisibleRect(r)
+                    && r.width() > view.getResources().getDisplayMetrics().widthPixels / 2;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (visible(group.getChildAt(i))) return true;
+            }
+        }
+        return false;
     }
 
     private boolean touch(View bar, MotionEvent e) {
