@@ -28,6 +28,9 @@ class Center extends NotificationListenerService {
     private Root root;
     private FrameLayout shell;
     private float solid;
+    private WindowManager.LayoutParams params;
+    private android.content.SharedPreferences prefs;
+    private int opt(String key, int def) { return prefs.getInt(key, def); }
     private android.animation.ValueAnimator fade;
     private final java.util.Set<String> expanded = new java.util.HashSet<>();
     private LinearLayout list;
@@ -40,6 +43,18 @@ class Center extends NotificationListenerService {
         context = c;
         wm = c.getSystemService(WindowManager.class);
         density = c.getResources().getDisplayMetrics().density;
+        prefs = c.getSharedPreferences("glass_center", 0);
+        c.registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context x, Intent i) {
+                android.content.SharedPreferences.Editor edit = prefs.edit();
+                for (String key : new String[]{"blur", "tint", "radius", "clock", "wallpaper", "buttons"}) {
+                    if (i.hasExtra(key)) edit.putInt(key, Math.max(0, Math.min(100, i.getIntExtra(key, 0))));
+                }
+                edit.apply();
+                wall = null;
+                remove();
+            }
+        }, new IntentFilter("app.glass.center.CONFIG"), 2);
         try {
             XposedHelpers.callMethod(this, "registerAsSystemService", c,
                     new ComponentName(c.getPackageName(), "GlassCenter"), -1);
@@ -74,11 +89,51 @@ class Center extends NotificationListenerService {
     private void pop() {
         if (root == null || list == null) return;
         float rest = Math.max(0, Math.min(1, -root.getTranslationY() / height()));
+        int radius = (int) (dp(opt("blur", 40)) * (1 - rest));
+        if (params != null && shell != null && Math.abs(params.getBlurBehindRadius() - radius) > 3) {
+            params.setBlurBehindRadius(radius);
+            wm.updateViewLayout(shell, params);
+        }
         for (int i = 0; i < list.getChildCount(); i++) {
             View v = list.getChildAt(i);
             v.setTranslationY(rest * dp(45) * Math.min(i + 1, 6));
             v.setScaleX(1 - rest * 0.18f);
             v.setScaleY(1 - rest * 0.18f);
+        }
+    }
+    private TextView circle(String label, int size, View.OnClickListener click) {
+        TextView button = text(label, size / 3 + 3, 0xFFFFFFFF, "sans-serif");
+        button.setGravity(Gravity.CENTER);
+        GradientDrawable glass = round(0x40000000, size / 2);
+        glass.setStroke(dp(1), 0x66FFFFFF);
+        button.setBackground(glass);
+        button.setOnClickListener(click);
+        button.setOnTouchListener((v, e) -> {
+            boolean down = e.getActionMasked() == MotionEvent.ACTION_DOWN
+                    || e.getActionMasked() == MotionEvent.ACTION_MOVE;
+            v.animate().scaleX(down ? 1.18f : 1).scaleY(down ? 1.18f : 1).setDuration(160).start();
+            return false;
+        });
+        return button;
+    }
+    private boolean light;
+    private void torch() {
+        try {
+            android.hardware.camera2.CameraManager cameras =
+                    context.getSystemService(android.hardware.camera2.CameraManager.class);
+            light = !light;
+            cameras.setTorchMode(cameras.getCameraIdList()[0], light);
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
+    }
+    private void camera() {
+        try {
+            context.startActivity(new Intent("android.media.action.STILL_IMAGE_CAMERA")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            remove();
+        } catch (Throwable t) {
+            XposedBridge.log(t);
         }
     }
     private int dp(float v) { return (int) (v * density); }
@@ -102,10 +157,21 @@ class Center extends NotificationListenerService {
         TextClock clock = new TextClock(context);
         clock.setFormat12Hour("h:mm");
         clock.setFormat24Hour("HH:mm");
-        style(clock, 88, 0xD8FFFFFF, "sans-serif-medium");
+        int face = opt("clock", 0);
+        style(clock, 92, 0xCCFFFFFF, face == 1 ? "serif" : face == 2 ? "sans-serif-medium" : "sans-serif-thin");
+        clock.setShadowLayer(dp(16), 0, dp(3), 0x66000000);
         clock.setGravity(Gravity.CENTER);
         root.addView(clock);
 
+        LinearLayout title = new LinearLayout(context);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(6), dp(8), 0, dp(10));
+        title.addView(text("Центр уведомлений", 21, 0xFFFFFFFF, "sans-serif-medium"),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        title.addView(circle("✕", 30, v -> {
+            try { cancelAllNotifications(); } catch (Throwable t) { XposedBridge.log(t); }
+        }), new LinearLayout.LayoutParams(dp(30), dp(30)));
+        root.addView(title);
         list = new LinearLayout(context);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll = new ScrollView(context);
@@ -117,13 +183,22 @@ class Center extends NotificationListenerService {
         });
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        if (opt("buttons", 1) == 1) {
+            LinearLayout bottom = new LinearLayout(context);
+            bottom.setPadding(dp(22), dp(8), dp(22), dp(6));
+            bottom.addView(circle("🔦", 54, v -> torch()), new LinearLayout.LayoutParams(dp(54), dp(54)));
+            bottom.addView(new View(context), new LinearLayout.LayoutParams(0, 1, 1));
+            bottom.addView(circle("📷", 54, v -> camera()), new LinearLayout.LayoutParams(dp(54), dp(54)));
+            root.addView(bottom);
+        }
         // окно само забирает все касания, а панель двигается внутри него
         shell = new FrameLayout(context);
         shell.setClickable(true);
         shell.addView(root, new FrameLayout.LayoutParams(-1, -1));
         // 2009 = TYPE_KEYGUARD_DIALOG: выше приложений и шторки
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1, -1, 2009,
+        WindowManager.LayoutParams lp = params = new WindowManager.LayoutParams(-1, -1, 2009,
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                        | WindowManager.LayoutParams.FLAG_BLUR_BEHIND
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.setFitInsetsTypes(0);
@@ -144,7 +219,7 @@ class Center extends NotificationListenerService {
         root.animate().translationY(open ? 0 : -height()).setDuration(420)
                 .setUpdateListener(a -> { if (root != null) { root.invalidate(); pop(); } })
                 .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0.9f, 0.25f, 1.08f))
-                .withEndAction(() -> { if (open) solid(1); else remove(); }).start();
+                .withEndAction(() -> { if (open) solid(opt("wallpaper", 1)); else remove(); }).start();
         if (!open) solid(0);
     }
 
@@ -371,7 +446,7 @@ class Center extends NotificationListenerService {
             d.setBounds((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2);
             d.draw(new Canvas(b));
             Bitmap small = b;
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 4; i++) {
                 small = Bitmap.createScaledBitmap(small, small.getWidth() / 2, small.getHeight() / 2, true);
             }
             wall = b;
@@ -413,9 +488,9 @@ class Center extends NotificationListenerService {
 
     // карточка: размытые обои, преломление и цветная кайма у края, блик по диагонали
     private static final String CARD =
-          "uniform shader img; uniform float2 size; uniform float2 at; uniform float dp;"
+          "uniform shader img; uniform float2 size; uniform float2 at; uniform float dp; uniform float tint; uniform float radius;"
         + "half4 main(float2 p) {"
-        + "  float rad = 24.0 * dp;"
+        + "  float rad = min(radius * dp, size.y * 0.5);"
         + "  float2 v = p - size * 0.5;"
         + "  float2 q = abs(v) - size * 0.5 + rad;"
         + "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;"
@@ -425,9 +500,10 @@ class Center extends NotificationListenerService {
         + "  float2 shift = -n * e * e * e * 52.0 * dp;"
         + "  float2 uv = p + at + shift;"
         + "  half3 c = half3(img.eval(uv + shift * 0.12).r, img.eval(uv).g, img.eval(uv - shift * 0.12).b);"
-        + "  float lum = dot(c, half3(0.3, 0.6, 0.1)); c = clamp(mix(half3(lum), c, 1.6) * 1.08 + 0.07, 0.0, 1.0);"
+        + "  float lum = dot(c, half3(0.3, 0.6, 0.1)); c = clamp(mix(half3(lum), c, 1.5), 0.0, 1.0) * (1.0 - tint) + 0.03;"
         + "  float light = abs(dot(n, float2(0.5, 0.866)));"
-        + "  c += half3(smoothstep(-1.8 * dp, 0.0, d) * (0.1 + 0.6 * light * light));"
+        + "  float edge = smoothstep(-1.6 * dp, 0.0, d); float glow = e * e * pow(light, 6.0);"
+        + "  c += half3(edge * (0.08 + 0.75 * pow(light, 4.0)) + glow * 0.16 + 0.05 * clamp(1.0 - p.y / size.y, 0.0, 1.0));"
         + "  return half4(c * a, a);"
         + "}";
 
@@ -462,6 +538,8 @@ class Center extends NotificationListenerService {
             glass.setInputShader("img", image);
             glass.setFloatUniform("size", getWidth(), getHeight());
             glass.setFloatUniform("at", x, y);
+            glass.setFloatUniform("tint", opt("tint", 22) / 100f);
+            glass.setFloatUniform("radius", opt("radius", 28));
             glass.setFloatUniform("dp", density);
             paint.setShader(glass);
             canvas.drawRect(0, 0, getWidth(), getHeight(), paint);

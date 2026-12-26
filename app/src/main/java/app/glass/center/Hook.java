@@ -49,7 +49,7 @@ public class Hook implements IXposedHookLoadPackage {
                 }
             }
         });
-        XposedBridge.log("GlassCenter 0.4: SystemUI подключён");
+        XposedBridge.log("GlassCenter 0.5: SystemUI подключён");
     }
 
     // свайп вправо из пункта управления открывает стоковые уведомления: заменяем их своими
