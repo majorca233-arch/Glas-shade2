@@ -1,7 +1,7 @@
 plugins { id 'com.android.application' }
 android {
-    namespace 'app.glass.center'
+    namespace 'app.glass.port'
     compileSdk 35
-    defaultConfig { applicationId 'app.glass.center'; minSdk 33; targetSdk 35; versionCode 5; versionName '0.5' }
+    defaultConfig { applicationId 'app.glass.port'; minSdk 33; targetSdk 35; versionCode 1; versionName '1.0' }
 }
 dependencies { compileOnly 'de.robv.android.xposed:api:82' }
