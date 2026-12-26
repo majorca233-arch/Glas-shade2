@@ -27,6 +27,9 @@ class Center extends NotificationListenerService {
     private final float density;
     private Root root;
     private FrameLayout shell;
+    private float solid;
+    private android.animation.ValueAnimator fade;
+    private final java.util.Set<String> expanded = new java.util.HashSet<>();
     private LinearLayout list;
     private ScrollView scroll;
     private boolean connected;
@@ -45,13 +48,39 @@ class Center extends NotificationListenerService {
         }
         c.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context x, Intent i) { remove(); }
-        }, new IntentFilter(Intent.ACTION_SCREEN_OFF));
+        }, closeFilter(), 2);
     }
 
     @Override public void onListenerConnected() { connected = true; refresh(); }
     @Override public void onNotificationPosted(StatusBarNotification n) { refresh(); }
     @Override public void onNotificationRemoved(StatusBarNotification n) { refresh(); }
 
+    private static IntentFilter closeFilter() {
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
+        return filter;
+    }
+    private void solid(float to) {
+        if (fade != null) fade.cancel();
+        fade = android.animation.ValueAnimator.ofFloat(solid, to);
+        fade.setDuration(280);
+        fade.addUpdateListener(a -> {
+            solid = (float) a.getAnimatedValue();
+            if (root != null) root.invalidate();
+        });
+        fade.start();
+    }
+    // карточки «выпрыгивают» по очереди вслед за панелью
+    private void pop() {
+        if (root == null || list == null) return;
+        float rest = Math.max(0, Math.min(1, -root.getTranslationY() / height()));
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View v = list.getChildAt(i);
+            v.setTranslationY(rest * dp(45) * Math.min(i + 1, 6));
+            v.setScaleX(1 - rest * 0.18f);
+            v.setScaleY(1 - rest * 0.18f);
+        }
+    }
     private int dp(float v) { return (int) (v * density); }
     private int height() { return context.getResources().getDisplayMetrics().heightPixels + dp(100); }
 
@@ -88,13 +117,6 @@ class Center extends NotificationListenerService {
         });
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        View handle = new View(context);
-        handle.setBackground(round(0xCCFFFFFF, 3));
-        LinearLayout.LayoutParams h = new LinearLayout.LayoutParams(dp(130), dp(5));
-        h.gravity = Gravity.CENTER_HORIZONTAL;
-        h.topMargin = dp(10);
-        root.addView(handle, h);
-
         // окно само забирает все касания, а панель двигается внутри него
         shell = new FrameLayout(context);
         shell.setClickable(true);
@@ -120,9 +142,10 @@ class Center extends NotificationListenerService {
     void settle(boolean open) {
         if (root == null) return;
         root.animate().translationY(open ? 0 : -height()).setDuration(420)
-                .setUpdateListener(a -> { if (root != null) root.invalidate(); })
-                .setInterpolator(new DecelerateInterpolator(2f))
-                .withEndAction(open ? null : this::remove).start();
+                .setUpdateListener(a -> { if (root != null) { root.invalidate(); pop(); } })
+                .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0.9f, 0.25f, 1.08f))
+                .withEndAction(() -> { if (open) solid(1); else remove(); }).start();
+        if (!open) solid(0);
     }
 
     private void remove() {
@@ -130,6 +153,8 @@ class Center extends NotificationListenerService {
         root.animate().cancel();
         wm.removeView(shell);
         shell = null;
+        solid = 0;
+        expanded.clear();
         root = null;
         list = null;
     }
@@ -141,7 +166,11 @@ class Center extends NotificationListenerService {
             StatusBarNotification[] all = connected ? getActiveNotifications() : null;
             if (all != null) {
                 Arrays.sort(all, (a, b) -> Long.compare(b.getPostTime(), a.getPostTime()));
-                for (StatusBarNotification n : all) card(n);
+                java.util.Map<String, java.util.List<StatusBarNotification>> groups = new java.util.LinkedHashMap<>();
+                for (StatusBarNotification n : all) {
+                    if (valid(n)) groups.computeIfAbsent(n.getPackageName(), k -> new java.util.ArrayList<>()).add(n);
+                }
+                for (java.util.List<StatusBarNotification> group : groups.values()) group(group);
             }
         } catch (Throwable t) {
             XposedBridge.log(t);
@@ -154,13 +183,45 @@ class Center extends NotificationListenerService {
         }
     }
 
-    private void card(StatusBarNotification sbn) {
+    private boolean valid(StatusBarNotification sbn) {
+        Notification n = sbn.getNotification();
+        return (n.flags & Notification.FLAG_GROUP_SUMMARY) == 0
+                && !(TextUtils.isEmpty(n.extras.getCharSequence(Notification.EXTRA_TITLE))
+                && TextUtils.isEmpty(n.extras.getCharSequence(Notification.EXTRA_TEXT)));
+    }
+
+    private void group(java.util.List<StatusBarNotification> group) {
+        StatusBarNotification first = group.get(0);
+        String key = first.getPackageName();
+        if (group.size() == 1) {
+            card(first, () -> open(first));
+        } else if (expanded.contains(key)) {
+            CharSequence app = key;
+            try {
+                app = context.getPackageManager().getApplicationLabel(
+                        context.getPackageManager().getApplicationInfo(key, 0));
+            } catch (Exception ignored) { }
+            TextView header = text(app + "  ·  Свернуть", 15, 0xFFFFFFFF, "sans-serif-medium");
+            header.setPadding(dp(8), dp(8), dp(8), dp(10));
+            header.setOnClickListener(v -> { expanded.remove(key); refresh(); });
+            list.addView(header);
+            for (StatusBarNotification n : group) card(n, () -> open(n));
+        } else {
+            View top = card(first, () -> { expanded.add(key); refresh(); });
+            ((LinearLayout.LayoutParams) top.getLayoutParams()).bottomMargin = 0;
+            TextView more = text("ещё " + (group.size() - 1), 11, 0xCCFFFFFF, "sans-serif");
+            more.setGravity(Gravity.CENTER);
+            more.setBackground(round(0x33FFFFFF, 12));
+            LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-1, dp(18));
+            under.setMargins(dp(20), dp(-2), dp(20), dp(11));
+            list.addView(more, under);
+        }
+    }
+
+    private View card(StatusBarNotification sbn, Runnable click) {
         Notification n = sbn.getNotification();
         CharSequence title = n.extras.getCharSequence(Notification.EXTRA_TITLE);
         CharSequence body = n.extras.getCharSequence(Notification.EXTRA_TEXT);
-        if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0
-                || (TextUtils.isEmpty(title) && TextUtils.isEmpty(body))) return;
-
         LinearLayout card = new Card();
         card.setPadding(dp(14), dp(12), dp(14), dp(12));
         card.addView(avatar(sbn), new LinearLayout.LayoutParams(dp(46), dp(46)));
@@ -183,14 +244,14 @@ class Center extends NotificationListenerService {
         column.addView(message);
         card.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
 
-        card.setOnClickListener(v -> open(sbn));
+        card.setOnClickListener(v -> click.run());
         card.setOnTouchListener(new View.OnTouchListener() {
             float x0;
             boolean swiping;
             @Override public boolean onTouch(View v, MotionEvent e) {
                 if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { x0 = e.getRawX(); swiping = false; }
                 float dx = e.getRawX() - x0;
-                if (!swiping && Math.abs(dx) > dp(12) && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                if (!swiping && dx > dp(12) && e.getActionMasked() == MotionEvent.ACTION_MOVE) {
                     swiping = true;
                     v.getParent().requestDisallowInterceptTouchEvent(true);
                     v.setPressed(false);
@@ -198,10 +259,10 @@ class Center extends NotificationListenerService {
                 }
                 if (!swiping) return false;
                 if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                    v.setTranslationX(dx);
+                    v.setTranslationX(Math.max(0, dx));
                     v.invalidate();
                 } else if (e.getActionMasked() == MotionEvent.ACTION_UP
-                        && Math.abs(dx) > v.getWidth() / 3f && sbn.isClearable()) {
+                        && dx > v.getWidth() / 3f && sbn.isClearable()) {
                     v.animate().translationX(Math.signum(dx) * v.getWidth() * 1.2f).alpha(0)
                             .withEndAction(() -> cancelNotification(sbn.getKey())).start();
                 } else {
@@ -213,6 +274,7 @@ class Center extends NotificationListenerService {
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
         cp.bottomMargin = dp(9);
         list.addView(card, cp);
+        return card;
     }
 
     private void open(StatusBarNotification sbn) {
@@ -259,6 +321,8 @@ class Center extends NotificationListenerService {
     private void move(float y) {
         root.setTranslationY(y);
         root.invalidate();
+        if (solid > 0 && (fade == null || !fade.isRunning())) solid(0);
+        pop();
     }
 
     private String age(long time) {
@@ -330,7 +394,7 @@ class Center extends NotificationListenerService {
 
     // край панели: пока она движется, обои преломляются как в линзе
     private static final String SHEET =
-          "uniform shader img; uniform float2 size; uniform float lift; uniform float dp;"
+          "uniform shader img; uniform float2 size; uniform float lift; uniform float dp; uniform float solid;"
         + "half4 main(float2 p) {"
         + "  float rad = 1.0 + 56.0 * dp * lift;"
         + "  float2 q = float2(abs(p.x - size.x * 0.5), p.y) - float2(size.x * 0.5, size.y) + rad;"
@@ -341,8 +405,10 @@ class Center extends NotificationListenerService {
         + "  float bend = e * e * lift;"
         + "  float2 uv = p - float2((p.x - size.x * 0.5) * 0.16 * bend, band * 0.8 * bend);"
         + "  half3 c = img.eval(uv).rgb * 0.82;"
-        + "  c += half3(smoothstep(-3.0 * dp, 0.0, d) * 0.55 * lift + bend * 0.12);"
-        + "  return half4(c, 1.0);"
+        + "  float rim = smoothstep(-3.0 * dp, 0.0, d) * 0.7 + e * e * e * 0.28;"
+        + "  float a = mix(0.12, 1.0, solid);"
+        + "  half3 col = mix(half3(1.0), c, solid);"
+        + "  return half4(min(col * a + rim * (1.0 - solid * 0.8), half3(1.0)), clamp(a + rim, 0.0, 1.0));"
         + "}";
 
     // карточка: размытые обои, преломление и цветная кайма у края, блик по диагонали
@@ -354,12 +420,12 @@ class Center extends NotificationListenerService {
         + "  float2 q = abs(v) - size * 0.5 + rad;"
         + "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;"
         + "  float a = clamp(0.5 - d, 0.0, 1.0);"
-        + "  float e = clamp(1.0 + d / (20.0 * dp), 0.0, 1.0);"
+        + "  float e = clamp(1.0 + d / (28.0 * dp), 0.0, 1.0);"
         + "  float2 n = normalize(v / size + 0.0001);"
-        + "  float2 shift = -n * e * e * e * 30.0 * dp;"
+        + "  float2 shift = -n * e * e * e * 52.0 * dp;"
         + "  float2 uv = p + at + shift;"
         + "  half3 c = half3(img.eval(uv + shift * 0.12).r, img.eval(uv).g, img.eval(uv - shift * 0.12).b);"
-        + "  c = mix(c, half3(1.0), 0.13);"
+        + "  float lum = dot(c, half3(0.3, 0.6, 0.1)); c = clamp(mix(half3(lum), c, 1.6) * 1.08 + 0.07, 0.0, 1.0);"
         + "  float light = abs(dot(n, float2(0.5, 0.866)));"
         + "  c += half3(smoothstep(-1.8 * dp, 0.0, d) * (0.1 + 0.6 * light * light));"
         + "  return half4(c * a, a);"
@@ -402,6 +468,15 @@ class Center extends NotificationListenerService {
         }
     }
 
+    private void quickPanel() {
+        remove();
+        try {
+            XposedHelpers.callMethod(context.getSystemService("statusbar"), "expandSettingsPanel");
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
+    }
+
     /** Свайп вверх закрывает панель, когда список долистан до конца. */
     private class Root extends LinearLayout {
         private float y0, x0;
@@ -422,6 +497,7 @@ class Center extends NotificationListenerService {
             glass.setFloatUniform("size", getWidth(), getHeight());
             glass.setFloatUniform("lift", Math.min(1f, Math.max(0f, -getTranslationY() / dp(80))));
             glass.setFloatUniform("dp", density);
+            glass.setFloatUniform("solid", solid);
             paint.setShader(glass);
             canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
         }
@@ -429,8 +505,14 @@ class Center extends NotificationListenerService {
         @Override public boolean onInterceptTouchEvent(MotionEvent e) {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { y0 = e.getRawY(); x0 = e.getRawX(); }
             float dy = e.getRawY() - y0;
-            return e.getActionMasked() == MotionEvent.ACTION_MOVE && dy < -dp(12)
-                    && -dy > Math.abs(e.getRawX() - x0) && !scroll.canScrollVertically(1);
+            if (e.getActionMasked() != MotionEvent.ACTION_MOVE) return false;
+            float dx = e.getRawX() - x0;
+            if (dx < -dp(60) && -dx > Math.abs(dy) * 1.5f) {
+                quickPanel();
+                return true;
+            }
+            boolean fromBottom = y0 > getHeight() - dp(110);
+            return dy < -dp(12) && -dy > Math.abs(dx) && (fromBottom || !scroll.canScrollVertically(1));
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {

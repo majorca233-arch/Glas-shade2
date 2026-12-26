@@ -13,6 +13,7 @@ public class Hook implements IXposedHookLoadPackage {
     private boolean hooked, tracking, dragging;
     private float startY, lastY, speed, shadeX, shadeY;
     private Center center;
+    private boolean hideStock;
 
     @Override
     public void handleLoadPackage(LoadPackageParam p) {
@@ -40,7 +41,15 @@ public class Hook implements IXposedHookLoadPackage {
                 }
             }
         });
-        XposedBridge.log("GlassCenter 0.3: SystemUI подключён");
+        XposedHelpers.findAndHookMethod(ViewGroup.class, "dispatchDraw", android.graphics.Canvas.class, new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (hideStock && param.thisObject.getClass().getName().endsWith(".NotificationStackScrollLayout")) {
+                    param.setResult(null);
+                }
+            }
+        });
+        XposedBridge.log("GlassCenter 0.4: SystemUI подключён");
     }
 
     // свайп вправо из пункта управления открывает стоковые уведомления: заменяем их своими
@@ -48,6 +57,17 @@ public class Hook implements IXposedHookLoadPackage {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             shadeX = e.getRawX();
             shadeY = e.getRawY();
+        }
+        float moved = e.getRawX() - shadeX;
+        // пока палец идёт вправо, стоковые карточки не рисуются, чтобы не мелькали
+        if (e.getActionMasked() == MotionEvent.ACTION_MOVE && !hideStock
+                && moved > 16 * window.getResources().getDisplayMetrics().density
+                && moved > Math.abs(e.getRawY() - shadeY) * 1.5f
+                && !window.getContext().getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+            hideStock = true;
+        }
+        if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            window.postDelayed(() -> hideStock = false, 900);
         }
         if (e.getActionMasked() != MotionEvent.ACTION_UP) return;
         float dx = e.getRawX() - shadeX, dy = e.getRawY() - shadeY;
@@ -66,7 +86,7 @@ public class Hook implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 XposedBridge.log(t);
             }
-        }, 250);
+        }, 120);
     }
 
     private boolean visible(View view) {
